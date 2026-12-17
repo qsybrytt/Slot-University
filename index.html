@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slot / Appointment desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5ef;color:#153c36;font:16px/1.5 system-ui}main{max-width:1100px;margin:auto;padding:28px 5%}header,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}header{border-bottom:1px solid #cad6cb;padding-bottom:20px}b{font-size:24px;letter-spacing:-1px}small,label,th{font-size:12px;font-weight:650;letter-spacing:1px;text-transform:uppercase}h1{font:normal clamp(36px,5vw,60px) Georgia;margin:32px 0 8px}h2{font-size:20px;margin:0 0 14px}p{margin:0 0 20px;color:#526961}section{display:grid;grid-template-columns:1.45fr 1fr;gap:18px}article,aside{background:white;border-radius:20px;padding:26px;min-width:0}aside{background:#143d36;color:white}input,button{font:inherit;border:1px solid #cad6cb;border-radius:10px;padding:11px}input{width:100%;margin:5px 0 14px}button{cursor:pointer;font-size:14px;font-weight:600;background:#fff;color:#143d36;margin:3px}button:hover{border-color:#17866f}button:disabled{opacity:.45}.primary{background:#c6f58a;border:0;padding:13px 20px}#answer{margin-top:18px;padding:16px;background:#edf4ea;border-radius:12px;overflow-wrap:anywhere}#log{padding:0;list-style:none}li{border-top:1px solid #ffffff33;padding:13px 0;font-size:14px;overflow-wrap:anywhere}li:first-child{color:#c6f58a}.schedule{margin-top:18px;overflow:auto}table{border-collapse:collapse;text-align:left;width:100%;font-size:14px}td,th{padding:12px 6px;border-bottom:1px solid #e5ede3;white-space:nowrap}td button{padding:6px}#notice{color:#a33820}footer{padding-top:18px;font-size:13px}@media(max-width:720px){section{grid-template-columns:1fr}article,aside{padding:18px}}
+details{border:1px solid #cad6cb;border-radius:14px;margin:4px 0 14px}
+summary{cursor:pointer;padding:13px 15px;font-weight:600}
+details[open] summary{border-bottom:1px solid #edf4ea}
+#picker{padding:10px}
+#days,#times{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+#days button,#times button{margin:0;padding:9px 0;border-color:transparent;background:#eff5ed;font-size:13px}
+#days small{padding:8px 0;color:#526961}
+#days button:disabled{background:none;cursor:default}
+#days button:hover:enabled,#times button:hover,#days button[aria-pressed=true],#times button[aria-pressed=true]{background:#153c36;color:white}
+#times{grid-template-columns:repeat(auto-fit,minmax(80px,1fr));margin:10px 0}
+#slotTitle{display:block;margin-top:12px}
+#manual{margin-top:16px;border-top:1px solid #cad6cb;padding-top:14px}
+</style>
+<main><header><b>◩ Slot</b><small>Appointment desk &nbsp; / &nbsp; Demo</small></header>
+<h1>Find a time to meet.</h1><p>30-minute consultations · Monday–Friday · 9 AM–5 PM Eastern</p>
+<section><article><form id="form"><label for="name">Your name</label><input id="name" maxlength="60" required placeholder="Bryan">
+<details id="calendar"><summary id="chosen">Choose a date</summary>
+<div id="picker"><nav><button type="button" id="prev" aria-label="Previous month">‹</button><strong id="month"></strong><button type="button" id="next" aria-label="Next month">›</button></nav>
+<div id="days"></div></div></details>
+<small id="slotTitle" aria-live="polite"></small><div id="times"></div>
+<button type="button" id="switchMode" hidden>Ask the receptionist instead</button>
+<div id="manual"><label for="msg">Or ask the receptionist (optional)</label><input id="msg" maxlength="500" placeholder="Tomorrow at 2 PM">
+<button class="primary">Check availability →</button></div></form>
+<div id="answer" aria-live="polite">Try “mañana a las 2 PM” or enter YYYY-MM-DD 14:00.</div><div id="options"></div></article>
+<aside><h2>Agent activity</h2><small>Latest event first</small><ul id="log"></ul></aside></section>
+<article class="schedule"><nav><h2>Appointment register</h2><button id="refresh">↻ Refresh</button></nav>
+<div id="notice" role="alert"></div><table><thead><tr><th>ID</th><th>Customer</th><th>Date</th><th>Time</th><th>Status</th><th>Manage</th></tr></thead><tbody id="rows"></tbody></table></article>
+<footer>Classroom sandbox · Shared schedule · Use sample names only</footer></main>
+<script>
+const $=id=>document.getElementById(id)
+function log(text){let item=document.createElement('li');item.textContent=text;$('log').prepend(item);if($('log').children.length>6)$('log').lastChild.remove()}
+function button(parent,text,fn){let b=document.createElement('button');b.textContent=text;b.onclick=()=>task(fn);parent.append(b)}
+let busy=false
+async function task(fn){
+ if(busy)return
+ busy=true;$('notice').textContent=''
+ try{await fn()}catch(e){$('notice').textContent=e.message;log(e.message)}
+ finally{busy=false}
+}
+async function api(path,data={}){
+ let r=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+ let obj=await r.json()
+ if(obj.error)throw Error(obj.error)
+ return obj
+}
+async function refresh(){
+ let {rows}=await api('list');$('rows').replaceChildren()
+ renderTimes(rows)
+ if(!rows.length){let td=$('rows').insertRow().insertCell();td.colSpan=6;td.textContent='No appointments yet.'}
+ for(let r of rows){
+ let tr=$('rows').insertRow()
+ for(let key of ['id','customer','date','time','status'])tr.insertCell().textContent=r[key]
+ let cell=tr.insertCell()
+ if(r.status==='Booked'){
+ button(cell,'Move',async()=>{
+ moving=r;reset();$('name').value=r.customer;$('name').readOnly=true
+ $('manual').hidden=true;$('switchMode').hidden=true
+ $('chosen').textContent='Move #'+r.id+' · Choose a new date'
+ $('calendar').open=true;$('form').scrollIntoView({behavior:'smooth'})
+ $('stopMove').hidden=false
+ })
+ button(cell,'Cancel',async()=>{
+ if(!confirm('Cancel #'+r.id+' for '+r.customer+'?'))return
+ await api('cancel',{id:r.id});log('03 Booking · Cancelled #'+r.id);reset();await refresh()
+ })
+ }
+ }
+}
+function reset(){$('options').replaceChildren();$('answer').textContent='Enter a request to check the schedule.'}
+async function offer(path,data,id){
+ reset()
+ let r=await api(path,data)
+ if(r.parser)log('01 Reception · Parsed via '+r.parser)
+ log('02 Manager · '+r.date+' '+r.time+' / '+r.reason)
+ let label=r.customer+' · '+r.date+' at '+r.time
+ if(r.status){clearPicker();$('answer').textContent='Confirmed #'+r.id+' • '+label;log('03 Booking · Saved #'+r.id);await refresh();return}
+ if(r.available){
+ $('answer').textContent=(id?'Move #'+id+' to ':'Available for ')+label+'?'
+ button($('options'),id?'Confirm move':'Confirm booking',()=>offer(id?'reschedule':'book',{customer:r.customer,date:r.date,time:r.time,id},id))
+ }else{
+ $('answer').textContent=label+' — '+r.reason+'. '+(r.alternatives.length?'Try another time:':'Try another date.')
+ for(let s of r.alternatives)button($('options'),s,()=>offer('check',{customer:r.customer,date:s.slice(0,10),time:s.slice(11)},id))
+ }
+}
+let selected='',moving=null,offset=0
+const pad=n=>String(n).padStart(2,'0')
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())
+function eastern(){return new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}))}
+function draw(){
+ const now=eastern(),limit=new Date(now)
+ limit.setDate(limit.getDate()+90)
+ const first=new Date(now.getFullYear(),now.getMonth()+offset,1)
+ $('month').textContent=first.toLocaleDateString('en-US',{month:'long',year:'numeric'})
+ $('prev').disabled=offset===0
+ $('next').disabled=new Date(first.getFullYear(),first.getMonth()+1,1)>limit
+ const grid=$('days');grid.replaceChildren()
+ for(const title of ['Mo','Tu','We','Th','Fr','Sa','Su']){
+  const el=document.createElement('small');el.textContent=title;grid.append(el)
+ }
+ for(let i=0;i<(first.getDay()+6)%7;i++)grid.append(document.createElement('span'))
+ for(let d=new Date(first);d.getMonth()===first.getMonth();d.setDate(d.getDate()+1)){
+  const key=iso(d),title=d.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric',year:'numeric'})
+  const b=document.createElement('button');b.type='button';b.textContent=d.getDate()
+  b.disabled=key<iso(now)||key>iso(limit)||[0,6].includes(d.getDay())
+  b.setAttribute('aria-label',title);b.setAttribute('aria-pressed',String(selected===key))
+  b.onclick=()=>task(async()=>{
+   reset();selected=key;$('chosen').textContent=(moving?'Move #'+moving.id+' · ':'')+title
+   $('calendar').open=false;$('times').replaceChildren();$('slotTitle').textContent='Checking times…'
+   $('msg').value='';$('manual').hidden=true;$('switchMode').hidden=!!moving
+   $('answer').textContent='Select an available time above.'
+   try{await refresh()}catch(e){$('slotTitle').textContent='Could not load times. Try Refresh.';throw e}
+  })
+  grid.append(b)
+ }
+}
+function renderTimes(rows){
+ const grid=$('times');grid.replaceChildren()
+ if(!selected)return
+ const now=eastern()
+ for(let i=18;i<34;i++){
+  const h=Math.floor(i/2),m=i%2?'30':'00',time=pad(h)+':'+m
+  if(new Date(selected+'T'+time)<=now||rows.some(r=>r.date===selected&&r.time===time&&r.status==='Booked'))continue
+  const b=document.createElement('button');b.type='button';b.textContent=(h%12||12)+':'+m+(h<12?' AM':' PM')
+  b.onclick=()=>task(async()=>{
+   if(!$('name').reportValidity())return
+   for(const el of grid.children)el.setAttribute('aria-pressed',String(el===b))
+   await offer('check',{customer:$('name').value,date:selected,time},moving?.id)
+  })
+  grid.append(b)
+ }
+ $('slotTitle').textContent=grid.children.length?'Choose a time · Eastern':'No openings · Choose another day'
+}
+function clearPicker(){
+ selected='';moving=null;$('calendar').open=false;$('chosen').textContent='Choose a date'
+ $('slotTitle').textContent='';$('times').replaceChildren();$('manual').hidden=false
+ $('switchMode').hidden=true;$('name').readOnly=false;$('stopMove').hidden=true
+}
+const stop=document.createElement('button');stop.type='button';stop.id='stopMove';stop.hidden=true
+stop.textContent='Exit rescheduling';stop.onclick=()=>{if(!busy){clearPicker();reset()}}
+$('calendar').before(stop)
+$('calendar').ontoggle=draw
+$('prev').onclick=()=>{offset--;draw()}
+$('next').onclick=()=>{offset++;draw()}
+$('switchMode').onclick=()=>{if(!busy){clearPicker();reset();$('msg').focus()}}
+$('form').onsubmit=e=>{
+ e.preventDefault()
+ if(moving||selected||busy)return
+ const message=$('msg').value.trim()
+ if(!message){$('calendar').open=true;return}
+ task(()=>offer('chat',{customer:$('name').value,message}))
+}
+$('form').oninput=reset
+$('refresh').onclick=()=>task(refresh)
+task(refresh)
+</script></html>
